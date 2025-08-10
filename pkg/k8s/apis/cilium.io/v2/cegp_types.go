@@ -77,9 +77,9 @@ type CiliumEgressGatewayPolicySpec struct {
 	EgressGateways []EgressGateway `json:"egressGateways,omitempty"`
 }
 
-// EgressGateway identifies the node that should act as egress gateway for a
+// EgressGateway identifies the node or pod that should act as egress gateway for a
 // given egress Gateway policy. In addition to that it also specifies the
-// configuration of said node (which egress IP or network interface should be
+// configuration of said node/pod (which egress IP or network interface should be
 // used to SNAT traffic).
 type EgressGateway struct {
 	// This is a label selector which selects the node that should act as
@@ -87,37 +87,86 @@ type EgressGateway struct {
 	// In case multiple nodes are selected, only the first one in the
 	// lexical ordering over the node names will be used.
 	// This field follows standard label selector semantics.
+	// Exactly one of NodeSelector or PodSelector must be specified.
 	//
-	// +kubebuilder:validation:Required
-	NodeSelector *slimv1.LabelSelector `json:"nodeSelector"`
+	// +kubebuilder:validation:Optional
+	NodeSelector *slimv1.LabelSelector `json:"nodeSelector,omitempty"`
+
+	// This is a label selector which selects pods that should act as
+	// egress gateway for the given policy. The selected pods will be used
+	// to route and SNAT egress traffic through their network interfaces.
+	// In case multiple pods are selected, only the first one in the
+	// lexical ordering over the pod names will be used.
+	// This field follows standard label selector semantics.
+	// Exactly one of NodeSelector or PodSelector must be specified.
+	//
+	// +kubebuilder:validation:Optional
+	PodSelector *slimv1.LabelSelector `json:"podSelector,omitempty"`
+
+	// Namespace constraint for pod selection. Only pods in this namespace
+	// will be considered when PodSelector is used. If not specified,
+	// pods from all namespaces matching PodSelector will be considered.
+	// This field is only valid when PodSelector is specified.
+	//
+	// +kubebuilder:validation:Optional
+	PodNamespace string `json:"podNamespace,omitempty"`
 
 	// Interface is the network interface to which the egress IP address
 	// that the traffic is SNATed with is assigned.
 	//
-	// Example:
+	// For NodeSelector: refers to node interface (existing behavior)
+	// For PodSelector: refers to interface within the selected pod
+	//
+	// Example (NodeSelector):
 	// When set to "eth1", matching egress traffic will be redirected to the
 	// node matching the NodeSelector field and SNATed with the first IPv4
 	// address assigned to the eth1 interface.
 	//
+	// Example (PodSelector):
+	// When set to "tun0", matching egress traffic will be redirected to the
+	// pod matching the PodSelector field and SNATed using the tun0 interface
+	// within that pod's network namespace.
+	//
 	// When none of the Interface or EgressIP fields is specified, the
 	// policy will use the first IPv4 assigned to the interface with the
-	// default route.
+	// default route (node-level for NodeSelector, pod-level for PodSelector).
 	Interface string `json:"interface,omitempty"`
 
 	// EgressIP is the source IP address that the egress traffic is SNATed
 	// with.
 	//
-	// Example:
+	// For NodeSelector: uses node-accessible IP (existing behavior)
+	// For PodSelector: uses IP accessible via pod's network namespace
+	//
+	// Example (NodeSelector):
 	// When set to "192.168.1.100", matching egress traffic will be
 	// redirected to the node matching the NodeSelector field and SNATed
 	// with IP address 192.168.1.100.
 	//
+	// Example (PodSelector):
+	// When set to "10.8.0.5", matching egress traffic will be redirected
+	// to the pod matching the PodSelector field and SNATed with IP address
+	// 10.8.0.5 (typically the VPN exit IP).
+	//
 	// When none of the Interface or EgressIP fields is specified, the
 	// policy will use the first IPv4 assigned to the interface with the
-	// default route.
+	// default route (node-level for NodeSelector, pod-level for PodSelector).
 	//
 	// +kubebuilder:validation:Format=ipv4
 	EgressIP string `json:"egressIP,omitempty"`
+
+	// NetworkNamespace specifies which network namespace context to use
+	// for interface and IP resolution when PodSelector is used.
+	// This field is ignored when NodeSelector is used.
+	//
+	// - "auto": Automatically detect the appropriate namespace (default)
+	// - "host": Use the host network namespace (simpler routing)
+	// - "pod": Use the pod's network namespace (true pod-level routing)
+	//
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:default="auto"
+	// +kubebuilder:validation:Enum=auto;host;pod
+	NetworkNamespace string `json:"networkNamespace,omitempty"`
 }
 
 type EgressRule struct {

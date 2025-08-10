@@ -96,6 +96,7 @@ spec:
                       In case multiple nodes are selected, only the first one in the
                       lexical ordering over the node names will be used.
                       This field follows standard label selector semantics.
+                      Exactly one of NodeSelector or PodSelector must be specified.
                     properties:
                       matchExpressions:
                         description: matchExpressions is a list of label selector
@@ -149,8 +150,83 @@ spec:
                         type: object
                     type: object
                     x-kubernetes-map-type: atomic
-                required:
-                - nodeSelector
+                  podSelector:
+                    description: |-
+                      This is a label selector which selects pods that should act as
+                      egress gateway for the given policy. The selected pods will be used
+                      to route and SNAT egress traffic through their network interfaces.
+                      In case multiple pods are selected, only the first one in the
+                      lexical ordering over the pod names will be used.
+                      This field follows standard label selector semantics.
+                      Exactly one of NodeSelector or PodSelector must be specified.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              enum:
+                              - In
+                              - NotIn
+                              - Exists
+                              - DoesNotExist
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          description: MatchLabelsValue represents the value from
+                            the MatchLabels {key,value} pair.
+                          maxLength: 63
+                          pattern: ^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  podNamespace:
+                    description: |-
+                      Namespace constraint for pod selection. Only pods in this namespace
+                      will be considered when PodSelector is used. If not specified,
+                      pods from all namespaces matching PodSelector will be considered.
+                      This field is only valid when PodSelector is specified.
+                    type: string
+                  networkNamespace:
+                    description: |-
+                      NetworkNamespace specifies which network namespace context to use
+                      for interface and IP resolution when PodSelector is used.
+                      This field is ignored when NodeSelector is used.
+                    type: string
+                    enum: ["auto", "host", "pod"]
+                    default: "auto"
                 type: object
               egressGateways:
                 default: []
@@ -202,6 +278,7 @@ spec:
                         In case multiple nodes are selected, only the first one in the
                         lexical ordering over the node names will be used.
                         This field follows standard label selector semantics.
+                        Exactly one of NodeSelector or PodSelector must be specified.
                       properties:
                         matchExpressions:
                           description: matchExpressions is a list of label selector
@@ -255,8 +332,83 @@ spec:
                           type: object
                       type: object
                       x-kubernetes-map-type: atomic
-                  required:
-                  - nodeSelector
+                    podSelector:
+                      description: |-
+                        This is a label selector which selects pods that should act as
+                        egress gateway for the given policy. The selected pods will be used
+                        to route and SNAT egress traffic through their network interfaces.
+                        In case multiple pods are selected, only the first one in the
+                        lexical ordering over the pod names will be used.
+                        This field follows standard label selector semantics.
+                        Exactly one of NodeSelector or PodSelector must be specified.
+                      properties:
+                        matchExpressions:
+                          description: matchExpressions is a list of label selector
+                            requirements. The requirements are ANDed.
+                          items:
+                            description: |-
+                              A label selector requirement is a selector that contains values, a key, and an operator that
+                              relates the key and values.
+                            properties:
+                              key:
+                                description: key is the label key that the selector
+                                  applies to.
+                                type: string
+                              operator:
+                                description: |-
+                                  operator represents a key's relationship to a set of values.
+                                  Valid operators are In, NotIn, Exists and DoesNotExist.
+                                enum:
+                                - In
+                                - NotIn
+                                - Exists
+                                - DoesNotExist
+                                type: string
+                              values:
+                                description: |-
+                                  values is an array of string values. If the operator is In or NotIn,
+                                  the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                  the values array must be empty. This array is replaced during a strategic
+                                  merge patch.
+                                items:
+                                  type: string
+                                type: array
+                                x-kubernetes-list-type: atomic
+                            required:
+                            - key
+                            - operator
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        matchLabels:
+                          additionalProperties:
+                            description: MatchLabelsValue represents the value from
+                              the MatchLabels {key,value} pair.
+                            maxLength: 63
+                            pattern: ^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$
+                            type: string
+                          description: |-
+                            matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                            map is equivalent to an element of matchExpressions, whose key field is "key", the
+                            operator is "In", and the values array contains only "value". The requirements are ANDed.
+                          type: object
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    podNamespace:
+                      description: |-
+                        Namespace constraint for pod selection. Only pods in this namespace
+                        will be considered when PodSelector is used. If not specified,
+                        pods from all namespaces matching PodSelector will be considered.
+                        This field is only valid when PodSelector is specified.
+                      type: string
+                    networkNamespace:
+                      description: |-
+                        NetworkNamespace specifies which network namespace context to use
+                        for interface and IP resolution when PodSelector is used.
+                        This field is ignored when NodeSelector is used.
+                      type: string
+                      enum: ["auto", "host", "pod"]
+                      default: "auto"
                   type: object
                 type: array
               excludedCIDRs:

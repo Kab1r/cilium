@@ -25,12 +25,24 @@ import (
 	"github.com/cilium/cilium/pkg/policy/api"
 )
 
+// GatewayType represents the type of gateway (node or pod)
+type GatewayType int
+
+const (
+	GatewayTypeNode GatewayType = iota
+	GatewayTypePod
+)
+
 // policyGatewayConfig is the internal representation of an egress gateway,
-// describing which node should act as egress gateway for a given policy.
+// describing which node or pod should act as egress gateway for a given policy.
 type policyGatewayConfig struct {
-	nodeSelector api.EndpointSelector
-	iface        string
-	egressIP     netip.Addr
+	gatewayType      GatewayType
+	nodeSelector     api.EndpointSelector
+	podSelector      api.EndpointSelector
+	podNamespace     string
+	networkNamespace string
+	iface            string
+	egressIP         netip.Addr
 }
 
 // gatewayConfig is the gateway configuration derived at runtime from a policy.
@@ -111,7 +123,23 @@ func (config *PolicyConfig) updateMatchedEndpointIDs(epDataStore map[endpointID]
 }
 
 func (config *policyGatewayConfig) selectsNodeAsGateway(node nodeTypes.Node) bool {
+	if config.gatewayType != GatewayTypeNode {
+		return false
+	}
 	return config.nodeSelector.Matches(k8sLabels.Set(node.Labels))
+}
+
+func (config *policyGatewayConfig) selectsPodAsGateway(podLabels map[string]string, podNamespace string) bool {
+	if config.gatewayType != GatewayTypePod {
+		return false
+	}
+	
+	// Check namespace constraint if specified
+	if config.podNamespace != "" && config.podNamespace != podNamespace {
+		return false
+	}
+	
+	return config.podSelector.Matches(k8sLabels.Set(podLabels))
 }
 
 func (config *PolicyConfig) regenerateGatewayConfig(manager *Manager) {
@@ -288,9 +316,44 @@ func parseEgressGateway(egressGateway *v2.EgressGateway) (*policyGatewayConfig, 
 		return nil, fmt.Errorf("gateway configuration can't specify both an interface and an egress IP")
 	}
 
+	// Validate selector mutual exclusivity
+	hasNodeSelector := egressGateway.NodeSelector != nil
+	hasPodSelector := egressGateway.PodSelector != nil
+
+	if hasNodeSelector && hasPodSelector {
+		return nil, fmt.Errorf("cannot specify both nodeSelector and podSelector")
+	}
+
+	if !hasNodeSelector && !hasPodSelector {
+		return nil, fmt.Errorf("must specify either nodeSelector or podSelector")
+	}
+
 	policyGwc := &policyGatewayConfig{
-		nodeSelector: api.NewESFromK8sLabelSelector("", egressGateway.NodeSelector),
-		iface:        egressGateway.Interface,
+		iface:            egressGateway.Interface,
+		podNamespace:     egressGateway.PodNamespace,
+		networkNamespace: egressGateway.NetworkNamespace,
+	}
+
+	// Configure based on selector type
+	if hasNodeSelector {
+		policyGwc.gatewayType = GatewayTypeNode
+		policyGwc.nodeSelector = api.NewESFromK8sLabelSelector("", egressGateway.NodeSelector)
+		
+		// Validate pod-specific fields are not used with nodeSelector
+		if egressGateway.PodNamespace != "" {
+			return nil, fmt.Errorf("podNamespace can only be used with podSelector")
+		}
+		if egressGateway.NetworkNamespace != "" && egressGateway.NetworkNamespace != "auto" {
+			return nil, fmt.Errorf("networkNamespace can only be used with podSelector")
+		}
+	} else {
+		policyGwc.gatewayType = GatewayTypePod
+		policyGwc.podSelector = api.NewESFromK8sLabelSelector("", egressGateway.PodSelector)
+		
+		// Set default network namespace mode for pods
+		if policyGwc.networkNamespace == "" {
+			policyGwc.networkNamespace = "auto"
+		}
 	}
 
 	// EgressIP is not a required field, validate and parse it only if non-empty
