@@ -1,0 +1,343 @@
+# Complete example: Gluetun NordVPN pod with Cilium egress gateway
+# This example shows how to set up a gluetun VPN pod and route application traffic through it
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vpn-system
+  labels:
+    name: vpn-system
+
+---
+# VPN credentials secret
+apiVersion: v1
+kind: Secret
+metadata:
+  name: nordvpn-credentials
+  namespace: vpn-system
+type: Opaque
+stringData:
+  username: "your-nordvpn-username"
+  password: "your-nordvpn-password"
+
+---
+# Gluetun VPN deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gluetun-nordvpn
+  namespace: vpn-system
+  labels:
+    app.kubernetes.io/name: gluetun
+    app.kubernetes.io/component: vpn
+    vpn.provider: nordvpn
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate  # Ensure only one VPN connection at a time
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gluetun
+      app.kubernetes.io/component: vpn
+      vpn.provider: nordvpn
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gluetun
+        app.kubernetes.io/component: vpn
+        vpn.provider: nordvpn
+      annotations:
+        # Pod gateway health check configuration
+        cilium.io/pod-gateway-health-interval: "30s"
+        cilium.io/pod-gateway-health-timeout: "10s"
+        cilium.io/pod-gateway-ping-target: "1.1.1.1"
+        cilium.io/pod-gateway-http-endpoint: "/v1/openvpn/status"
+    spec:
+      containers:
+      - name: gluetun
+        image: qmcgaw/gluetun:v3.37
+        securityContext:
+          capabilities:
+            add:
+            - NET_ADMIN
+          runAsUser: 1000
+          runAsGroup: 1000
+        env:
+        # VPN Provider Configuration
+        - name: VPN_SERVICE_PROVIDER
+          value: "nordvpn"
+        - name: VPN_TYPE
+          value: "openvpn"
+        
+        # Authentication
+        - name: OPENVPN_USER
+          valueFrom:
+            secretKeyRef:
+              name: nordvpn-credentials
+              key: username
+        - name: OPENVPN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nordvpn-credentials
+              key: password
+        
+        # Server Selection
+        - name: SERVER_COUNTRIES
+          value: "Switzerland,Netherlands"
+        - name: SERVER_CATEGORIES
+          value: "P2P"
+        
+        # Network Configuration
+        - name: FIREWALL_OUTBOUND_SUBNETS
+          value: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"  # Allow cluster traffic
+        - name: FIREWALL_VPN_INPUT_PORTS
+          value: "8080"  # Health check port
+        
+        # Health Server
+        - name: HEALTH_SERVER_ADDRESS
+          value: ":8080"
+        - name: HEALTH_SUCCESS_WAIT_DURATION
+          value: "5s"
+        
+        # Logging
+        - name: LOG_LEVEL
+          value: "info"
+        - name: DOT
+          value: "off"  # Disable DNS over TLS to prevent conflicts
+        
+        ports:
+        - containerPort: 8080
+          name: health
+          protocol: TCP
+        
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        
+        livenessProbe:
+          httpGet:
+            path: /v1/openvpn/status
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 3
+        
+        readinessProbe:
+          httpGet:
+            path: /v1/openvpn/status
+            port: 8080
+          initialDelaySeconds: 15
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 2
+
+---
+# Service for VPN pod (optional, for health checks)
+apiVersion: v1
+kind: Service
+metadata:
+  name: gluetun-nordvpn
+  namespace: vpn-system
+  labels:
+    app.kubernetes.io/name: gluetun
+spec:
+  ports:
+  - port: 8080
+    targetPort: 8080
+    protocol: TCP
+    name: health
+  selector:
+    app.kubernetes.io/name: gluetun
+    app.kubernetes.io/component: vpn
+    vpn.provider: nordvpn
+
+---
+# Network policy to secure VPN pod
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gluetun-network-policy
+  namespace: vpn-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gluetun
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow health checks from Cilium agents
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: kube-system
+    ports:
+    - protocol: TCP
+      port: 8080
+  # Allow health checks from same namespace
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: vpn-system
+    ports:
+    - protocol: TCP
+      port: 8080
+  egress:
+  # Allow DNS resolution
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+  # Allow VPN connection to NordVPN servers
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 443    # OpenVPN over HTTPS
+    - protocol: UDP
+      port: 1194   # Standard OpenVPN
+  # Allow cluster internal communication
+  - to:
+    - namespaceSelector: {}
+    ports:
+    - protocol: TCP
+    - protocol: UDP
+
+---
+# Cilium Egress Gateway Policy - Route all external traffic through VPN
+apiVersion: cilium.io/v2
+kind: CiliumEgressGatewayPolicy
+metadata:
+  name: secure-apps-via-nordvpn
+  namespace: default
+spec:
+  # Select pods that should use the VPN
+  selectors:
+  - podSelector:
+      matchLabels:
+        security.policy/egress: vpn-required
+  
+  # Route all external traffic through VPN
+  destinationCIDRs:
+  - "0.0.0.0/0"
+  
+  # Exclude cluster internal traffic and private networks
+  excludedCIDRs:
+  - "10.0.0.0/8"          # Cluster pods
+  - "172.16.0.0/12"       # Docker bridge networks
+  - "192.168.0.0/16"      # Private networks
+  - "169.254.169.254/32"  # AWS metadata service
+  - "127.0.0.0/8"         # Loopback
+  
+  # Configure the VPN pod as egress gateway
+  egressGateway:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: gluetun
+        vpn.provider: nordvpn
+    podNamespace: vpn-system
+    networkNamespace: auto    # Auto-detect tun0 interface
+    # interface: tun0         # Optional: specify interface explicitly
+
+---
+# Example application that will use the VPN
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secure-app
+  namespace: default
+  labels:
+    app: secure-app
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: secure-app
+  template:
+    metadata:
+      labels:
+        app: secure-app
+        security.policy/egress: vpn-required  # This label triggers VPN routing
+    spec:
+      containers:
+      - name: app
+        image: curlimages/curl:8.5.0
+        command:
+        - sleep
+        - "3600"
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 100m
+            memory: 128Mi
+
+---
+# Alternative policy for specific destinations only
+apiVersion: cilium.io/v2
+kind: CiliumEgressGatewayPolicy
+metadata:
+  name: specific-sites-via-nordvpn
+  namespace: default
+spec:
+  selectors:
+  - podSelector:
+      matchLabels:
+        app: geo-restricted-app
+  
+  # Only route traffic to specific destinations through VPN
+  destinationCIDRs:
+  - "208.67.222.0/24"    # Example: OpenDNS servers
+  - "151.101.0.0/16"     # Example: Reddit CDN
+  
+  egressGateway:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: gluetun
+        vpn.provider: nordvpn
+    podNamespace: vpn-system
+    networkNamespace: auto
+
+---
+# ConfigMap for monitoring and troubleshooting scripts
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vpn-troubleshooting
+  namespace: vpn-system
+data:
+  check-vpn-status.sh: |
+    #!/bin/bash
+    echo "=== VPN Pod Status ==="
+    kubectl get pods -n vpn-system -l app.kubernetes.io/name=gluetun
+    
+    echo -e "\n=== VPN Health Check ==="
+    kubectl exec -n vpn-system deployment/gluetun-nordvpn -- curl -s http://localhost:8080/v1/openvpn/status | jq .
+    
+    echo -e "\n=== External IP Check ==="
+    kubectl exec -n vpn-system deployment/gluetun-nordvpn -- curl -s https://ipinfo.io/json | jq .
+    
+    echo -e "\n=== Interface Status ==="
+    kubectl exec -n vpn-system deployment/gluetun-nordvpn -- ip addr show tun0
+    
+    echo -e "\n=== Egress Gateway Policies ==="
+    kubectl get ciliumegressgatewaypolicies
+  
+  test-connectivity.sh: |
+    #!/bin/bash
+    APP_POD=$(kubectl get pods -l app=secure-app -o jsonpath='{.items[0].metadata.name}')
+    
+    echo "Testing connectivity from pod: $APP_POD"
+    echo "=== External IP (should show VPN IP) ==="
+    kubectl exec $APP_POD -- curl -s https://ipinfo.io/json | jq .
+    
+    echo -e "\n=== DNS Resolution ==="
+    kubectl exec $APP_POD -- nslookup google.com
+    
+    echo -e "\n=== Trace Route ==="
+    kubectl exec $APP_POD -- traceroute -n 8.8.8.8 | head -10

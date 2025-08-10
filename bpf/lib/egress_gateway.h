@@ -75,6 +75,34 @@ struct {
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 } cilium_egress_gw_policy_v4 __section_maps_btf;
 
+/* Pod-based egress gateway policy maps */
+struct {
+	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
+	__type(key, struct egress_gw_policy_key);
+	__type(value, struct egress_pod_gw_policy_entry);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__uint(max_entries, EGRESS_POLICY_MAP_SIZE);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+} cilium_egress_pod_gw_policy_v4 __section_maps_btf;
+
+/* Pod gateway endpoint resolution map */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, __u32); /* endpoint_id */
+	__type(value, struct pod_gw_endpoint_info);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__uint(max_entries, ENDPOINTS_MAP_SIZE);
+} cilium_pod_gw_endpoint_map __section_maps_btf;
+
+/* Pod gateway interface resolution map */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, struct pod_gw_iface_key);
+	__type(value, struct pod_gw_iface_info);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__uint(max_entries, POD_GW_INTERFACES_MAX);
+} cilium_pod_gw_interface_map __section_maps_btf;
+
 static __always_inline
 struct egress_gw_policy_entry *lookup_ip4_egress_gw_policy(__be32 saddr, __be32 daddr)
 {
@@ -84,6 +112,70 @@ struct egress_gw_policy_entry *lookup_ip4_egress_gw_policy(__be32 saddr, __be32 
 		.daddr = daddr,
 	};
 	return map_lookup_elem(&cilium_egress_gw_policy_v4, &key);
+}
+
+/**
+ * Lookup pod-based egress gateway policy
+ */
+static __always_inline
+struct egress_pod_gw_policy_entry *lookup_pod_egress_gw_policy(__be32 saddr, __be32 daddr)
+{
+	struct egress_gw_policy_key key = {
+		.lpm_key = { EGRESS_IPV4_PREFIX, {} },
+		.saddr = saddr,
+		.daddr = daddr,
+	};
+	return map_lookup_elem(&cilium_egress_pod_gw_policy_v4, &key);
+}
+
+/**
+ * Lookup pod gateway endpoint information
+ */
+static __always_inline
+struct pod_gw_endpoint_info *lookup_pod_gw_endpoint(__u32 endpoint_id)
+{
+	return map_lookup_elem(&cilium_pod_gw_endpoint_map, &endpoint_id);
+}
+
+/**
+ * Lookup pod gateway interface information
+ */
+static __always_inline
+struct pod_gw_iface_info *lookup_pod_gw_interface(__u32 endpoint_id, const char *interface)
+{
+	struct pod_gw_iface_key key = {
+		.endpoint_id = endpoint_id,
+	};
+	
+	__builtin_memcpy(key.interface, interface, IFNAMSIZ);
+	return map_lookup_elem(&cilium_pod_gw_interface_map, &key);
+}
+
+/**
+ * Check if packet needs pod-based egress gateway processing
+ */
+static __always_inline
+bool egress_gw_needs_pod_redirect(__be32 saddr, __be32 daddr, 
+                                  struct egress_pod_gw_policy_entry **policy)
+{
+	*policy = lookup_pod_egress_gw_policy(saddr, daddr);
+	return *policy != NULL;
+}
+
+/**
+ * SNAT hook for pod-based egress gateways
+ */
+static __always_inline
+bool egress_pod_gw_snat_needed(__be32 saddr, __be32 daddr, __be32 *egress_ip)
+{
+	struct egress_pod_gw_policy_entry *policy;
+
+	policy = lookup_pod_egress_gw_policy(saddr, daddr);
+	if (!policy)
+		return false;
+
+	*egress_ip = policy->egress_ip;
+	return true;
 }
 # endif /* ENABLE_EGRESS_GATEWAY */
 

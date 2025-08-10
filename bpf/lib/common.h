@@ -416,6 +416,60 @@ struct egress_gw_policy_entry6 {
 	__u32 reserved2; /* for even more future extension */
 };
 
+/* Pod gateway policy entry */
+struct egress_pod_gw_policy_entry {
+	__u32 egress_ip;           /* IP to SNAT to */
+	__u32 gateway_pod_ip;      /* Gateway pod IP */
+	__u32 gateway_node_ip;     /* Node hosting the gateway pod */
+	__u32 gateway_endpoint_id; /* Cilium endpoint ID of gateway pod */
+	__u16 pad1;
+	__u8  network_namespace;   /* Network namespace mode */
+	__u8  pad2;
+} __packed;
+
+/* Pod gateway endpoint information */
+struct pod_gw_endpoint_info {
+	__u32 pod_ip;              /* Pod IP address */
+	__u32 node_ip;             /* Host node IP */
+	__u32 ifindex;             /* Pod's veth interface index */
+	__u32 netns_ino;           /* Network namespace inode */
+	__u16 lxc_id;              /* Cilium LXC ID */
+	__u8  flags;               /* Pod gateway flags */
+	__u8  pad;
+	mac_t pod_mac;             /* Pod MAC address */
+	mac_t node_mac;            /* Node MAC address */
+} __packed;
+
+/* Network interface name size */
+#ifndef IFNAMSIZ
+#define IFNAMSIZ	16
+#endif
+
+/* Pod gateway interface key */
+struct pod_gw_iface_key {
+	__u32 endpoint_id;         /* Cilium endpoint ID */
+	char  interface[IFNAMSIZ]; /* Interface name within pod */
+} __packed;
+
+/* Pod gateway interface information */
+struct pod_gw_iface_info {
+	__u32 ip;                  /* Interface IP address */
+	__u32 ifindex;             /* Interface index */
+	__u16 mtu;                 /* Interface MTU */
+	__u8  netns_mode;          /* Network namespace mode */
+	__u8  pad;
+} __packed;
+
+/* Network namespace modes */
+#define NETNS_MODE_AUTO  0
+#define NETNS_MODE_HOST  1
+#define NETNS_MODE_POD   2
+
+/* Pod gateway flags */
+#define POD_GW_FLAG_ACTIVE    (1 << 0)
+#define POD_GW_FLAG_VPN       (1 << 1)
+#define POD_GW_FLAG_HOST_NET  (1 << 2)
+
 struct srv6_vrf_key4 {
 	struct bpf_lpm_trie_key lpm;
 	__u32 src_ip;

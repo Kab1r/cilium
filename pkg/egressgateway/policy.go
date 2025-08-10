@@ -25,25 +25,7 @@ import (
 	"github.com/cilium/cilium/pkg/policy/api"
 )
 
-// GatewayType represents the type of gateway (node or pod)
-type GatewayType int
-
-const (
-	GatewayTypeNode GatewayType = iota
-	GatewayTypePod
-)
-
-// policyGatewayConfig is the internal representation of an egress gateway,
-// describing which node or pod should act as egress gateway for a given policy.
-type policyGatewayConfig struct {
-	gatewayType      GatewayType
-	nodeSelector     api.EndpointSelector
-	podSelector      api.EndpointSelector
-	podNamespace     string
-	networkNamespace string
-	iface            string
-	egressIP         netip.Addr
-}
+// Types moved to types.go to avoid redeclaration conflicts
 
 // gatewayConfig is the gateway configuration derived at runtime from a policy.
 //

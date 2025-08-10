@@ -56,6 +56,7 @@
 #include "lib/nodeport.h"
 #include "lib/policy_log.h"
 #include "lib/vtep.h"
+#include "lib/egress_gateway.h"
 
 /* Per-packet LB is needed if all LB cases can not be handled in bpf_sock.
  * Most services with L7 LB flag can not be redirected to their proxy port
@@ -1430,6 +1431,64 @@ static __always_inline int __tail_handle_ipv4(struct __ctx_buff *ctx,
 						  ext_err);
 	}
 #endif /* ENABLE_MULTICAST */
+
+#ifdef ENABLE_EGRESS_GATEWAY
+	/* Check for pod-based egress gateway redirection */
+	{
+		struct egress_pod_gw_policy_entry *pod_policy;
+		
+		if (egress_gw_needs_pod_redirect(ip4->saddr, ip4->daddr, &pod_policy)) {
+			struct pod_gw_endpoint_info *ep_info;
+			
+			/* Look up pod gateway endpoint info */
+			ep_info = lookup_pod_gw_endpoint(pod_policy->gateway_endpoint_id);
+			if (!ep_info) {
+				send_trace_notify(ctx, TRACE_FROM_LXC, SECLABEL, UNKNOWN_ID,
+						  TRACE_EP_ID_UNKNOWN, TRACE_IFINDEX_UNKNOWN,
+						  TRACE_REASON_POLICY, TRACE_PAYLOAD_LEN, 
+						  bpf_htons(ETH_P_IP));
+				return DROP_POLICY;
+			}
+			
+			/* Handle local vs remote pod gateway */
+			if (ep_info->node_ip == IPV4_GATEWAY) {
+				/* Local pod gateway - direct redirect */
+				send_trace_notify(ctx, TRACE_FROM_LXC, SECLABEL, ep_info->lxc_id,
+						  TRACE_EP_ID_UNKNOWN, ep_info->ifindex,
+						  TRACE_REASON_EGRESS_GATEWAY, TRACE_PAYLOAD_LEN, 
+						  bpf_htons(ETH_P_IP));
+				return ctx_redirect(ctx, ep_info->ifindex, 0);
+			} else {
+				/* Remote pod gateway - tunnel to remote node */
+				struct remote_endpoint_info *remote_ep;
+				
+				remote_ep = lookup_ip4_remote_endpoint(ep_info->node_ip, 0);
+				if (!remote_ep) {
+					send_trace_notify(ctx, TRACE_FROM_LXC, SECLABEL, UNKNOWN_ID,
+							  TRACE_EP_ID_UNKNOWN, TRACE_IFINDEX_UNKNOWN,
+							  TRACE_REASON_EGRESS_GATEWAY_NO_TUNNEL, TRACE_PAYLOAD_LEN,
+							  bpf_htons(ETH_P_IP));
+					return DROP_NO_TUNNEL_ENDPOINT;
+				}
+				
+				struct trace_ctx pod_trace = {
+					.reason = TRACE_REASON_EGRESS_GATEWAY,
+					.monitor = TRACE_PAYLOAD_LEN,
+				};
+				
+				send_trace_notify(ctx, TRACE_FROM_LXC, SECLABEL, ep_info->lxc_id,
+						  TRACE_EP_ID_UNKNOWN, TRACE_IFINDEX_UNKNOWN,
+						  TRACE_REASON_EGRESS_GATEWAY, TRACE_PAYLOAD_LEN, 
+						  bpf_htons(ETH_P_IP));
+				
+				return __encap_and_redirect_with_nodeid(ctx, remote_ep,
+									remote_ep->sec_identity,
+									pod_policy->gateway_endpoint_id,
+									0, &pod_trace, bpf_htons(ETH_P_IP));
+			}
+		}
+	}
+#endif /* ENABLE_EGRESS_GATEWAY */
 
 #ifdef ENABLE_PER_PACKET_LB
 	/* will tailcall internally or return error */

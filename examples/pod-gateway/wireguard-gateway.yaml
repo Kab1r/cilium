@@ -1,0 +1,349 @@
+# WireGuard pod gateway example
+# This example shows how to set up a WireGuard VPN pod and use it as an egress gateway
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vpn-system
+  labels:
+    name: vpn-system
+
+---
+# WireGuard configuration secret
+apiVersion: v1
+kind: Secret
+metadata:
+  name: wireguard-config
+  namespace: vpn-system
+type: Opaque
+stringData:
+  wg0.conf: |
+    [Interface]
+    PrivateKey = your-private-key-here
+    Address = 10.8.0.2/24
+    DNS = 1.1.1.1, 1.0.0.1
+    
+    [Peer]
+    PublicKey = your-server-public-key-here
+    Endpoint = your-wireguard-server:51820
+    AllowedIPs = 0.0.0.0/0, ::/0
+    PersistentKeepalive = 25
+
+---
+# WireGuard deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wireguard-client
+  namespace: vpn-system
+  labels:
+    app: wireguard-client
+    app.kubernetes.io/name: wireguard
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: wireguard-client
+      app.kubernetes.io/name: wireguard
+  template:
+    metadata:
+      labels:
+        app: wireguard-client
+        app.kubernetes.io/name: wireguard
+        app.kubernetes.io/component: vpn
+      annotations:
+        # Pod gateway health configuration
+        cilium.io/pod-gateway-health-interval: "30s"
+        cilium.io/pod-gateway-ping-target: "1.1.1.1"
+    spec:
+      containers:
+      - name: wireguard
+        image: linuxserver/wireguard:1.0.20210914
+        securityContext:
+          capabilities:
+            add:
+            - NET_ADMIN
+            - SYS_MODULE
+          privileged: false  # Try non-privileged first
+        env:
+        - name: PUID
+          value: "1000"
+        - name: PGID
+          value: "1000"
+        - name: TZ
+          value: "UTC"
+        - name: SERVERURL
+          value: "auto"
+        - name: SERVERPORT
+          value: "51820"
+        - name: PEERS
+          value: "1"
+        - name: PEERDNS
+          value: "1.1.1.1,1.0.0.1"
+        - name: INTERNAL_SUBNET
+          value: "10.8.0.0/24"
+        - name: LOG_CONFS
+          value: "true"
+        
+        volumeMounts:
+        - name: config
+          mountPath: /config
+        - name: wireguard-config
+          mountPath: /config/wg0.conf
+          subPath: wg0.conf
+        
+        ports:
+        - containerPort: 51820
+          protocol: UDP
+        
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+        
+        # Health check using ping to verify VPN connectivity
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - "ping -c 1 -W 5 1.1.1.1 > /dev/null 2>&1"
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 3
+        
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - "ip link show wg0 | grep -q 'state UP' && ping -c 1 -W 3 1.1.1.1 > /dev/null 2>&1"
+          initialDelaySeconds: 15
+          periodSeconds: 15
+          timeoutSeconds: 5
+          successThreshold: 1
+          failureThreshold: 2
+      
+      volumes:
+      - name: config
+        emptyDir: {}
+      - name: wireguard-config
+        secret:
+          secretName: wireguard-config
+          defaultMode: 0600
+
+---
+# Service for health monitoring (optional)
+apiVersion: v1
+kind: Service
+metadata:
+  name: wireguard-client
+  namespace: vpn-system
+spec:
+  ports:
+  - port: 51820
+    targetPort: 51820
+    protocol: UDP
+    name: wireguard
+  selector:
+    app: wireguard-client
+
+---
+# Network policy for WireGuard pod
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: wireguard-network-policy
+  namespace: vpn-system
+spec:
+  podSelector:
+    matchLabels:
+      app: wireguard-client
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow health checks from Cilium
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: kube-system
+  # Allow management traffic from same namespace
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: vpn-system
+  egress:
+  # Allow DNS
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+  # Allow WireGuard VPN connection
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 51820
+  # Allow cluster communication
+  - to:
+    - namespaceSelector: {}
+
+---
+# Egress gateway policy using WireGuard
+apiVersion: cilium.io/v2
+kind: CiliumEgressGatewayPolicy
+metadata:
+  name: apps-via-wireguard
+  namespace: default
+spec:
+  selectors:
+  - podSelector:
+      matchLabels:
+        vpn.type: wireguard
+  
+  destinationCIDRs:
+  - "0.0.0.0/0"
+  
+  excludedCIDRs:
+  - "10.0.0.0/8"      # Cluster internal
+  - "172.16.0.0/12"   # Private networks
+  - "192.168.0.0/16"
+  - "127.0.0.0/8"     # Loopback
+  
+  egressGateway:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: wireguard
+    podNamespace: vpn-system
+    interface: wg0    # Specify WireGuard interface explicitly
+
+---
+# Alternative policy for high-security applications
+apiVersion: cilium.io/v2
+kind: CiliumEgressGatewayPolicy
+metadata:
+  name: high-security-via-wireguard
+  namespace: secure
+spec:
+  selectors:
+  - podSelector:
+      matchLabels:
+        security.level: high
+  
+  # Route only specific traffic through WireGuard
+  destinationCIDRs:
+  - "203.0.113.0/24"    # Example sensitive destination
+  - "198.51.100.0/24"   # Example partner network
+  
+  egressGateway:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: wireguard
+    podNamespace: vpn-system
+    networkNamespace: pod
+    interface: wg0
+
+---
+# Example application using WireGuard VPN
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secure-client
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: secure-client
+  template:
+    metadata:
+      labels:
+        app: secure-client
+        vpn.type: wireguard  # This triggers WireGuard routing
+    spec:
+      containers:
+      - name: client
+        image: alpine/curl:latest
+        command:
+        - sleep
+        - "3600"
+        resources:
+          requests:
+            cpu: 50m
+            memory: 32Mi
+          limits:
+            cpu: 100m
+            memory: 64Mi
+
+---
+# ConfigMap with WireGuard management scripts
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wireguard-scripts
+  namespace: vpn-system
+data:
+  check-wg-status.sh: |
+    #!/bin/bash
+    echo "=== WireGuard Pod Status ==="
+    kubectl get pods -n vpn-system -l app=wireguard-client
+    
+    echo -e "\n=== WireGuard Interface Status ==="
+    kubectl exec -n vpn-system deployment/wireguard-client -- wg show
+    
+    echo -e "\n=== Interface Configuration ==="
+    kubectl exec -n vpn-system deployment/wireguard-client -- ip addr show wg0
+    
+    echo -e "\n=== Route Table ==="
+    kubectl exec -n vpn-system deployment/wireguard-client -- ip route
+    
+    echo -e "\n=== External IP Check ==="
+    kubectl exec -n vpn-system deployment/wireguard-client -- curl -s https://ipinfo.io/json | jq .
+  
+  test-client-connectivity.sh: |
+    #!/bin/bash
+    CLIENT_POD=$(kubectl get pods -l app=secure-client -o jsonpath='{.items[0].metadata.name}')
+    
+    echo "Testing connectivity from pod: $CLIENT_POD"
+    echo "=== External IP (should show WireGuard VPN IP) ==="
+    kubectl exec $CLIENT_POD -- curl -s https://ipinfo.io/json | jq .
+    
+    echo -e "\n=== DNS Resolution Test ==="
+    kubectl exec $CLIENT_POD -- nslookup cloudflare.com
+    
+    echo -e "\n=== Connectivity Test ==="
+    kubectl exec $CLIENT_POD -- curl -s -w "Response time: %{time_total}s\n" https://www.google.com -o /dev/null
+  
+  restart-wireguard.sh: |
+    #!/bin/bash
+    echo "Restarting WireGuard deployment..."
+    kubectl rollout restart deployment/wireguard-client -n vpn-system
+    kubectl rollout status deployment/wireguard-client -n vpn-system
+    
+    echo "Waiting for VPN to be ready..."
+    sleep 30
+    
+    echo "Testing connectivity..."
+    kubectl exec -n vpn-system deployment/wireguard-client -- ping -c 3 1.1.1.1
+
+---
+# ServiceMonitor for Prometheus (if using Prometheus Operator)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: wireguard-metrics
+  namespace: vpn-system
+spec:
+  selector:
+    matchLabels:
+      app: wireguard-client
+  endpoints:
+  - port: metrics
+    interval: 30s
+    path: /metrics
